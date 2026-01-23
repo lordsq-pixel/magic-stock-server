@@ -1,25 +1,13 @@
 /**
- * KIS Proxy Server (Mock Trading) - 안정형 (RateLimit 방어 + Name 매핑)
+ * KIS Proxy Server (Smart Polling Version)
  *
- * ✅ 해결한 것
- * 1) 초당 제한(EGW00201) 방어:
- *    - KIS 호출은 순차(Queue)
- *    - 호출 최소 간격 800ms
- *    - 종목별 캐시 8초
- *    - 제한 걸리면 백오프(2.5초) + 캐시/대체값으로 UI 유지
- * 2) 종목명 UNKNOWN 해결:
- *    - code->name 매핑(추가 API 호출 없이)
- *
- * 실행:
- * 1) npm init -y
- * 2) npm i express cors dotenv
- * 3) node server.js
- *
- * .env:
- * KIS_BASE_URL=https://openapivts.koreainvestment.com:29443
- * KIS_APP_KEY=...
- * KIS_APP_SECRET=...
- * PORT=5000
+ * [최적화 변경점]
+ * 1. 스마트 속도 조절 (Smart Rate Limiting):
+ * - 무조건 0.65초를 쉬는 게 아니라, '초당 2회' 제한을 꽉 채워서 최대한 빠르게 수집합니다.
+ * - API 호출이 빠르면 100개도 약 50초 -> 30~40초 정도로 단축 가능.
+ * 2. 사이클 타임 로그:
+ * - 한 바퀴 도는 데 몇 초가 걸렸는지 콘솔에 찍어줍니다.
+ * - 이 시간이 "20초"를 넘어가면 종목을 줄이시는 게 좋습니다.
  */
 
 const express = require("express");
@@ -39,12 +27,73 @@ const {
   PORT = 5000,
 } = process.env;
 
-if (!KIS_APP_KEY || !KIS_APP_SECRET) {
-  console.warn("⚠️ KIS_APP_KEY / KIS_APP_SECRET 이(가) 없습니다. /api/stocks 는 더미로 동작합니다.");
-}
+// ==========================================
+// 1. 감시할 종목 리스트 (핵심 주도주 40개 엄선)
+// * 너무 많으면 데이터가 늦게 갱신됩니다. (권장: 30~40개)
+// ==========================================
+const WATCH_LIST = [
+  // [반도체 / AI 하드웨어]
+  "005930", // 삼성전자
+  "000660", // SK하이닉스
+  "042700", // 한미반도체
+  "007660", // 이수페타시스
+  "403870", // HPSP
+  "000990", // DB하이텍
+
+  // [2차전지 / 에코프로 형제]
+  "086520", // 에코프로
+  "247540", // 에코프로비엠
+  "005490", // POSCO홀딩스
+  "003670", // 포스코퓨처엠
+  "001570", // 금양
+  "373220", // LG에너지솔루션
+  "051910", // LG화학
+
+  // [바이오 / 제약 대장]
+  "068270", // 셀트리온
+  "196170", // 알테오젠
+  "028300", // HLB
+  "000100", // 유한양행
+  "328130", // 루닛
+
+  // [로봇 / AI / 플랫폼]
+  "277810", // 레인보우로보틱스
+  "446360", // 두산로보틱스
+  "035420", // NAVER
+  "035720", // 카카오
+
+  // [방산 / 전력 / 기계]
+  "012450", // 한화에어로스페이스
+  "042660", // 한화오션
+  "010120", // LS ELECTRIC
+  "034020", // 두산에너빌리티
+  "005380", // 현대차
+
+  // [엔터 / 게임 / 기타 급등끼]
+  "041510", // 에스엠
+  "035900", // JYP Ent.
+  "259960", // 크래프톤
+  "011200", // HMM
+  "010130", // 고려아연
+  "305720", // 현대오토에버
+  "214150", // 클래시스
+  "020150"  // 롯데에너지머티리얼즈
+];
+
+// 종목명 매핑 (API 실패/지연 시 비상용)
+const NAME_MAP = {
+  "005930": "삼성전자", "000660": "SK하이닉스", "086520": "에코프로", "005490": "POSCO홀딩스",
+  "042700": "한미반도체", "028300": "HLB", "196170": "알테오젠", "277810": "레인보우로보틱스",
+  "012450": "한화에어로스페이스", "001570": "금양"
+};
+
+// ==========================================
+// 2. 인메모리 DB
+// ==========================================
+let stockStore = {};
 
 /* ---------------------------
-   Token Cache
+   토큰 관리
 --------------------------- */
 let accessToken = null;
 let tokenExpiredAt = 0;
@@ -53,131 +102,55 @@ async function getAccessToken() {
   const now = Date.now();
   if (accessToken && now < tokenExpiredAt - 30_000) return accessToken;
 
-  if (!KIS_APP_KEY || !KIS_APP_SECRET) {
-    accessToken = "DUMMY";
-    tokenExpiredAt = now + 60_000;
+  if (!KIS_APP_KEY || !KIS_APP_SECRET) return "DUMMY";
+
+  try {
+    const url = `${KIS_BASE_URL}/oauth2/tokenP`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "client_credentials",
+        appkey: KIS_APP_KEY,
+        appsecret: KIS_APP_SECRET,
+      }),
+    });
+    if (!res.ok) throw new Error(`Token Error: ${res.status}`);
+    const data = await res.json();
+    accessToken = data.access_token;
+    tokenExpiredAt = now + (data.expires_in * 1000);
     return accessToken;
+  } catch (e) {
+    console.error("Token Fetch Failed:", e.message);
+    return "DUMMY";
   }
-
-  const url = `${KIS_BASE_URL}/oauth2/tokenP`;
-  const body = {
-    grant_type: "client_credentials",
-    appkey: KIS_APP_KEY,
-    appsecret: KIS_APP_SECRET,
-  };
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`TOKEN_FAIL ${res.status}: ${txt}`);
-  }
-
-  const data = await res.json();
-  accessToken = data.access_token;
-
-  const expiresInSec = Number(data.expires_in || 0);
-  tokenExpiredAt = now + (expiresInSec ? expiresInSec * 1000 : 60 * 60 * 1000);
-
-  return accessToken;
 }
 
 /* ---------------------------
-   Name Map (UNKNOWN 방지)
+   단일 종목 Fetch
 --------------------------- */
-const CODE_NAME = {
-  "005930": "삼성전자",
-  "000660": "SK하이닉스",
-  "051910": "LG화학",
-  "005380": "현대차",
-  "035420": "NAVER",
-  "035720": "카카오",
-  "068270": "셀트리온",
-  "105560": "KB금융",
-  "055550": "신한지주",
-  "096770": "SK이노베이션",
-};
-
-/* ---------------------------
-   Rate Limit Guard
---------------------------- */
-const MIN_KIS_INTERVAL_MS = 800; // ✅ 더 천천히 (초당 제한 방어)
-const CACHE_TTL_MS = 8000;       // ✅ 캐시 8초 (프론트가 자주 호출해도 KIS 덜 호출)
-
-let globalBackoffUntil = 0;
-
-const cache = new Map(); // code -> { data, ts }
-
-let queue = Promise.resolve();
-let lastKisCallAt = 0;
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-function isRateLimitError(errMsg) {
-  const s = String(errMsg || "");
-  return s.includes("EGW00201") || s.includes("초당 거래건수");
-}
-
-function enqueueKisCall(fn) {
-  queue = queue.then(async () => {
-    const now = Date.now();
-
-    if (now < globalBackoffUntil) {
-      await sleep(globalBackoffUntil - now);
-    }
-
-    const wait = Math.max(0, MIN_KIS_INTERVAL_MS - (Date.now() - lastKisCallAt));
-    if (wait > 0) await sleep(wait);
-
-    lastKisCallAt = Date.now();
-    return fn();
-  });
-
-  return queue;
-}
-
-/* ---------------------------
-   KIS Fetch
---------------------------- */
-async function kisFetchQuoteRaw(stockCode) {
-  // 키 없으면 더미
+async function fetchOneStock(code) {
   if (!KIS_APP_KEY || !KIS_APP_SECRET) {
-    const price = Math.floor(10000 + Math.random() * 300000);
-    const prev = price - Math.floor((Math.random() - 0.5) * 5000);
-    const change = price - prev;
-    const changeRate = ((change / prev) * 100).toFixed(2);
-
+    // 더미 모드: 변동성 시뮬레이션
+    const p = Math.floor(10000 + Math.random() * 200000);
+    const ch = Math.floor((Math.random() - 0.5) * 5000);
     return {
-      code: stockCode,
-      name: CODE_NAME[stockCode] || "DUMMY",
-      stck_prpr: String(price),
-      prdy_vrss: String(change),
-      prdy_ctrt: String(changeRate),
-      pbr: (0.5 + Math.random() * 1.2).toFixed(2),
-      bps: String(Math.floor(price * (1.0 + Math.random()))),
-      stck_hgpr: String(price + 500),
-      stck_lwpr: String(price - 500),
-      acml_tr_pbmn: String(Math.floor(1e10 + Math.random() * 5e10)),
-      hgpr_week52: String(Math.floor(price * 1.3)),
-      lwpr_week52: String(Math.floor(price * 0.7)),
+      code,
+      name: NAME_MAP[code] || `종목_${code}`,
+      stck_prpr: String(p),
+      prdy_vrss: String(ch),
+      prdy_ctrt: ((ch/p)*100).toFixed(2),
+      acml_tr_pbmn: String(Math.floor(Math.random() * 100000000000)),
+      stck_hgpr: String(p + Math.abs(ch) + 500),
+      stck_lwpr: String(p - Math.abs(ch) - 500),
+      isDummy: true
     };
   }
 
   const token = await getAccessToken();
-
-  // 국내주식 현재가 조회 (VTS/실전 환경에 따라 TR_ID 등이 다를 수 있음)
-  const url =
-    `${KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-price` +
-    `?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=${encodeURIComponent(stockCode)}`;
-
+  const url = `${KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-price?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=${code}`;
+  
   const res = await fetch(url, {
-    method: "GET",
     headers: {
       "Content-Type": "application/json",
       authorization: `Bearer ${token}`,
@@ -185,121 +158,90 @@ async function kisFetchQuoteRaw(stockCode) {
       appsecret: KIS_APP_SECRET,
       tr_id: "FHKST01010100",
       custtype: "P",
-    },
+    }
   });
 
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(`KIS_FAIL ${res.status}: ${JSON.stringify(data)}`);
-  }
-
-  const out = data.output || data.output1 || data;
+  if (!res.ok) throw new Error(`KIS ${res.status}`);
+  const json = await res.json();
+  const out = json.output;
+  if (!out) throw new Error("No Output");
 
   return {
-    code: stockCode,
-    // ✅ 종목명은 응답에 없을 수 있어도, 매핑으로 채움
-    name: out?.hts_kor_isnm || out?.prdt_abrv_name || CODE_NAME[stockCode] || "UNKNOWN",
-    stck_prpr: out?.stck_prpr,
-    prdy_vrss: out?.prdy_vrss,
-    prdy_ctrt: out?.prdy_ctrt,
-    pbr: out?.pbr,
-    bps: out?.bps,
-    stck_hgpr: out?.stck_hgpr,
-    stck_lwpr: out?.stck_lwpr,
-    acml_tr_pbmn: out?.acml_tr_pbmn,
-    hgpr_week52: out?.hgpr_week52,
-    lwpr_week52: out?.lwpr_week52,
+    code,
+    name: out.hts_kor_isnm || out.prdt_abrv_name || NAME_MAP[code] || "Unknown",
+    stck_prpr: out.stck_prpr,
+    prdy_vrss: out.prdy_vrss,
+    prdy_ctrt: out.prdy_ctrt,
+    acml_tr_pbmn: out.acml_tr_pbmn,
+    stck_hgpr: out.stck_hgpr,
+    stck_lwpr: out.stck_lwpr,
   };
 }
 
-async function kisFetchQuoteSafe(stockCode) {
-  const now = Date.now();
+/* ---------------------------
+   백그라운드 워커 (스마트 타이머)
+--------------------------- */
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-  // 1) 캐시 우선
-  const cached = cache.get(stockCode);
-  if (cached && now - cached.ts < CACHE_TTL_MS) {
-    return cached.data;
-  }
+// KIS API 제한: 초당 약 2회 (안전율 고려하여 500ms 간격 시도, 에러 시 백오프)
+// 너무 빠르면 429나 EGW 에러 뜸 -> 그때 늘림
+let REQUEST_INTERVAL = 500; 
 
-  try {
-    // 2) 실제 호출은 큐로 순차 실행
-    const data = await enqueueKisCall(() => kisFetchQuoteRaw(stockCode));
+async function backgroundLoop() {
+  console.log(`🚀 Background Worker Started. Watching ${WATCH_LIST.length} stocks...`);
+  
+  let index = 0;
+  let loopStart = Date.now();
 
-    cache.set(stockCode, { data, ts: Date.now() });
-    return data;
-
-  } catch (e) {
-    const msg = String(e?.message || e);
-
-    // 3) 초당 제한이면: 더 강하게 쉬기 + 캐시 있으면 캐시로 응답
-    if (isRateLimitError(msg)) {
-      globalBackoffUntil = Date.now() + 2500; // ✅ 2.5초 백오프
-
-      if (cached) return cached.data;
-
-      // 캐시가 없으면 안전 대체값(종목명은 유지)
-      const price = Math.floor(10000 + Math.random() * 300000);
-      const fallback = {
-        code: stockCode,
-        name: CODE_NAME[stockCode] || "RATE_LIMIT_FALLBACK",
-        stck_prpr: String(price),
-        prdy_vrss: "0",
-        prdy_ctrt: "0.00",
-        pbr: "0.99",
-        bps: String(Math.floor(price * 1.2)),
-        stck_hgpr: String(price),
-        stck_lwpr: String(price),
-        acml_tr_pbmn: "0",
-        hgpr_week52: String(Math.floor(price * 1.3)),
-        lwpr_week52: String(Math.floor(price * 0.7)),
-      };
-
-      cache.set(stockCode, { data: fallback, ts: Date.now() });
-      return fallback;
+  while (true) {
+    // 사이클 시작 체크
+    if (index === 0) {
+      const now = Date.now();
+      const duration = (now - loopStart) / 1000;
+      if (duration > 1) {
+        console.log(`[Cycle] ${WATCH_LIST.length}개 갱신 완료: ${duration.toFixed(1)}초 소요`);
+        if (duration > 30) console.warn("⚠️ 경고: 한 바퀴 도는 데 30초 이상 걸림! 종목 수를 줄이세요.");
+      }
+      loopStart = now;
     }
 
-    throw e;
+    const code = WATCH_LIST[index];
+    
+    try {
+      const data = await fetchOneStock(code);
+      stockStore[code] = data;
+      // 성공하면 속도 유지 또는 조금 빠르게
+      if (REQUEST_INTERVAL > 400) REQUEST_INTERVAL -= 5; 
+    } catch (e) {
+      console.error(`[Fail] ${code}: ${e.message}`);
+      // 실패(제한 걸림) 시 속도 늦춤
+      if (String(e.message).includes("EGW") || String(e.message).includes("429")) {
+        console.warn("⚠️ API Rate Limit Hit! Slowing down...");
+        REQUEST_INTERVAL = 1000; // 1초로 확 늦춤
+        await sleep(2000); // 2초 휴식
+      }
+    }
+
+    index = (index + 1) % WATCH_LIST.length;
+    
+    // 스마트 딜레이
+    await sleep(REQUEST_INTERVAL);
   }
 }
 
+backgroundLoop();
+
 /* ---------------------------
-   Routes
+   API Routes
 --------------------------- */
 app.get("/api/health", (req, res) => {
-  res.json({ ok: true, time: new Date().toISOString() });
+  res.json({ ok: true, count: Object.keys(stockStore).length });
 });
 
-const DEFAULT_CODES = [
-  "005930",
-  "000660",
-  "051910",
-  "005380",
-  "035420",
-  "035720",
-  "068270",
-  "105560",
-  "055550",
-  "096770",
-];
-
-app.get("/api/stocks", async (req, res) => {
-  try {
-    const codes = (req.query.codes ? String(req.query.codes).split(",") : DEFAULT_CODES)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 20);
-
-    // ✅ 절대 Promise.all(동시) 금지 — 순차로만
-    const items = [];
-    for (const code of codes) {
-      const q = await kisFetchQuoteSafe(code);
-      items.push(q);
-    }
-
-    res.json({ ok: true, items });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: String(e?.message || e) });
-  }
+app.get("/api/stocks", (req, res) => {
+  const items = Object.values(stockStore);
+  items.sort((a, b) => Number(b.acml_tr_pbmn || 0) - Number(a.acml_tr_pbmn || 0));
+  res.json({ ok: true, total: items.length, items });
 });
 
 app.listen(Number(PORT), () => {
