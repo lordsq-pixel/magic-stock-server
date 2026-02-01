@@ -1,0 +1,1389 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bohemian Music Station</title>
+
+    <!-- 1. 핵심 라이브러리 (안정적인 UMD 버전 사용) -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel 설정: esmodules 버그 방지를 위해 presets 명시 -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js"></script>
+
+    <!-- Firebase SDK -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+KR:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: 'Inter', 'Noto Sans KR', sans-serif; background-color: #000; margin: 0; overflow: hidden; }
+        #root { height: 100vh; width: 100vw; }
+
+        /* Custom scrollbar handling */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(156, 163, 175, 0.5); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(156, 163, 175, 0.8); }
+
+        /* Animations */
+        @keyframes shine { to { background-position: 200% center; } }
+        @keyframes equalize { 0%, 100% { height: 10%; } 50% { height: 100%; } }
+        @keyframes breathe { 0%, 100% { transform: scale(1) rotate(0deg); } 50% { transform: scale(1.05) rotate(1deg); } }
+        @keyframes fade-in-up { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+        .bar-anim { animation: equalize 1s ease-in-out infinite; }
+        .animate-breathe { animation: breathe 8s ease-in-out infinite; }
+        .logo-text { text-shadow: 0 0 30px rgba(255,255,255,0.1); }
+        .lyrics-scroll::-webkit-scrollbar { width: 6px; }
+        .modal-anim { animation: fade-in-up 0.2s ease-out forwards; }
+    </style>
+</head>
+<body>
+    <div id="root">
+        <!-- 초기 로딩 화면 -->
+        <div style="height: 100vh; display: flex; align-items: center; justify-content: center; color: white; background: #121212;">
+            <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;">
+                <div style="width: 40px; height: 40px; border: 4px solid #333; border-top-color: #22c55e; border-radius: 50%; animation: spin 1s linear infinite;"></div>
+                <div style="font-size: 14px; opacity: 0.7;">Bohemian Station Loading...</div>
+            </div>
+            <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+        </div>
+    </div>
+
+    <script>
+        // Firebase 설정 - 사용자가 직접 입력해야 함
+        // Firebase Console (https://console.firebase.google.com)에서 프로젝트 설정 > 일반 > 내 앱 > Firebase SDK snippet에서 확인
+        const firebaseConfig = {
+            apiKey: "YOUR_API_KEY",
+            authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+            projectId: "YOUR_PROJECT_ID",
+            storageBucket: "YOUR_PROJECT_ID.appspot.com",
+            messagingSenderId: "YOUR_SENDER_ID",
+            appId: "YOUR_APP_ID"
+        };
+
+        // Firebase 초기화
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.firestore();
+        const auth = firebase.auth();
+    </script>
+
+    <script type="text/babel" data-presets="react">
+        // 2. Import 구문 제거 및 전역 객체 사용
+        const { useState, useRef, useEffect, useCallback } = React;
+        const { createRoot } = ReactDOM;
+
+        // 3. Lucide 아이콘 직접 정의 (네트워크 차단 방지)
+        const IconBase = ({ size = 24, color = "currentColor", children, ...props }) => (
+            <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+                {children}
+            </svg>
+        );
+
+        const Play = (p) => <IconBase {...p}><polygon points="5 3 19 12 5 21 5 3"/></IconBase>;
+        const Pause = (p) => <IconBase {...p}><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></IconBase>;
+        const SkipBack = (p) => <IconBase {...p}><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></IconBase>;
+        const SkipForward = (p) => <IconBase {...p}><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></IconBase>;
+        const Volume2 = (p) => <IconBase {...p}><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></IconBase>;
+        const VolumeX = (p) => <IconBase {...p}><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></IconBase>;
+        const List = (p) => <IconBase {...p}><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></IconBase>;
+        const Music = (p) => <IconBase {...p}><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></IconBase>;
+        const Video = (p) => <IconBase {...p}><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></IconBase>;
+        const Palette = (p) => <IconBase {...p}><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.92 0 1.76-.74 1.74-1.67-.02-.64-.4-1.2-.93-1.54-.4-.26-.64-.7-.64-1.15 0-.77.62-1.4 1.39-1.4h2.11c3.5 0 6.33-2.83 6.33-6.33 0-5.46-4.51-9.91-10-9.91Z"/></IconBase>;
+        const Check = (p) => <IconBase {...p}><polyline points="20 6 9 17 4 12"/></IconBase>;
+        const Mic2 = (p) => <IconBase {...p}><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></IconBase>;
+        const Clock = (p) => <IconBase {...p}><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></IconBase>;
+        const Calendar = (p) => <IconBase {...p}><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></IconBase>;
+        const Sun = (p) => <IconBase {...p}><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></IconBase>;
+        const Cloud = (p) => <IconBase {...p}><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></IconBase>;
+        const CloudRain = (p) => <IconBase {...p}><line x1="16" y1="13" x2="16" y2="21"/><line x1="8" y1="13" x2="8" y2="21"/><line x1="12" y1="15" x2="12" y2="23"/><path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"/></IconBase>;
+        const CloudSnow = (p) => <IconBase {...p}><path d="M20 17.58A5 5 0 0 0 18 8h-1.26A8 8 0 1 0 4 16.25"/><line x1="8" y1="16" x2="8.01" y2="16"/><line x1="8" y1="20" x2="8.01" y2="20"/><line x1="12" y1="18" x2="12.01" y2="18"/><line x1="12" y1="22" x2="12.01" y2="22"/><line x1="16" y1="16" x2="16.01" y2="16"/><line x1="16" y1="20" x2="16.01" y2="20"/></IconBase>;
+        const CloudLightning = (p) => <IconBase {...p}><path d="M19 16.9A5 5 0 0 0 18 7h-1.26a8 8 0 1 0-11.62 9"/><polyline points="13 11 9 17 15 17 11 23"/></IconBase>;
+        const MapPin = (p) => <IconBase {...p}><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></IconBase>;
+        const Maximize = (p) => <IconBase {...p}><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></IconBase>;
+        const Minimize = (p) => <IconBase {...p}><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></IconBase>;
+        const Settings = (p) => <IconBase {...p}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></IconBase>;
+        const Plus = (p) => <IconBase {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></IconBase>;
+        const Trash2 = (p) => <IconBase {...p}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></IconBase>;
+        const X = (p) => <IconBase {...p}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></IconBase>;
+        const LogIn = (p) => <IconBase {...p}><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></IconBase>;
+        const LogOut = (p) => <IconBase {...p}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></IconBase>;
+        const Shield = (p) => <IconBase {...p}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></IconBase>;
+        const Edit = (p) => <IconBase {...p}><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></IconBase>;
+        const Save = (p) => <IconBase {...p}><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></IconBase>;
+
+
+        // --- 초기 샘플 데이터 (Firebase에서 불러오기 전 기본값) ---
+        const initialTracks = [
+            {
+              id: 0,
+              type: 'video',
+              title: "bunny",
+              artist: "start",
+              album: "Single",
+              src: "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+              cover: "https://storage.googleapis.com/gtv-videos-bucket/sample/images/BigBuckBunny.jpg",
+              lyrics: "가사없음"
+            },
+            {
+              id: 1,
+              type: 'audio',
+              title: "12월31일",
+              artist: "Bohemian",
+              album: "Single",
+              src: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/1231.mp3",
+              cover: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/5.jpg",
+              lyrics: "가사없음"
+            },
+            {
+              id: 2,
+              type: 'audio',
+              title: "Amour Amour",
+              artist: "Bohemian",
+              album: "Single",
+              src: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/Amour-Amour.mp3",
+              cover: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/2.jpg",
+              lyrics: "가사없음"
+            },
+            {
+              id: 3,
+              type: 'audio',
+              title: "i still can't let you go again",
+              artist: "Bohemian",
+              album: "Single",
+              src: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/I still can't let you go again.mp3",
+              cover: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/3.jpg",
+              lyrics: "가사없음"
+            },
+            {
+              id: 4,
+              type: 'audio',
+              title: "now you call(EDM)",
+              artist: "Bohemian",
+              album: "Single",
+              src: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/NOW YOU CALL(EDM).mp3",
+              cover: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/1.jpg",
+              lyrics: "가사없음"
+            },
+            {
+              id: 5,
+              type: 'audio',
+              title: "묘해 너와(Cover)",
+              artist: "Bohemian",
+              album: "Single",
+              src: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/bohemian-vocal.mp3",
+              cover: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/9.jpg",
+              lyrics: "가사없음"
+            },
+            {
+              id: 6,
+              type: 'audio',
+              title: "돌맹이",
+              artist: "Bohemian",
+              album: "Single",
+              src: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/dolmeng.mp3",
+              cover: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/10.jpg",
+              lyrics: "가사없음"
+            },
+            {
+              id: 7,
+              type: 'audio',
+              title: "인사만해줘",
+              artist: "Bohemian",
+              album: "Single",
+              src: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/hello.mp3",
+              cover: "https://raw.githubusercontent.com/lordsq-pixel/music-station-data/main/11.jpg",
+              lyrics: "가사없음"
+            }
+        ];
+
+        // --- 테마 설정 데이터 ---
+        const themes = [
+          {
+            id: 'melon',
+            name: '모던 다크 (Melon)',
+            colors: {
+              bg: '#121212',
+              panel: '#181818',
+              text: '#ffffff',
+              subText: '#9ca3af',
+              accent: '#22c55e',
+              border: '#27272a',
+              hover: 'rgba(255, 255, 255, 0.1)',
+              activeBg: 'rgba(255, 255, 255, 0.15)',
+              statusBar: '#000000',
+              cardBg: '#27272a'
+            }
+          },
+          {
+            id: 'bugs',
+            name: '클린 라이트 (Bugs)',
+            colors: {
+              bg: '#f3f4f6',
+              panel: '#ffffff',
+              text: '#111827',
+              subText: '#6b7280',
+              accent: '#3b82f6',
+              border: '#e5e7eb',
+              hover: 'rgba(0, 0, 0, 0.05)',
+              activeBg: 'rgba(59, 130, 246, 0.1)',
+              statusBar: '#e5e7eb',
+              cardBg: '#ffffff'
+            }
+          },
+          {
+            id: 'purple',
+            name: '미드나잇 퍼플',
+            colors: {
+              bg: '#2e1065',
+              panel: '#1e1b4b',
+              text: '#faf5ff',
+              subText: '#c4b5fd',
+              accent: '#d8b4fe',
+              border: '#4c1d95',
+              hover: 'rgba(255, 255, 255, 0.1)',
+              activeBg: 'rgba(216, 180, 254, 0.2)',
+              statusBar: '#170c3a',
+              cardBg: '#4c1d95'
+            }
+          },
+          {
+            id: 'retro',
+            name: '웜 레트로 (Cafe)',
+            colors: {
+              bg: '#fffbeb',
+              panel: '#ffffff',
+              text: '#451a03',
+              subText: '#92400e',
+              accent: '#d97706',
+              border: '#fde68a',
+              hover: 'rgba(217, 119, 6, 0.1)',
+              activeBg: 'rgba(217, 119, 6, 0.15)',
+              statusBar: '#fde68a',
+              cardBg: '#fff7ed'
+            }
+          },
+          {
+            id: 'ocean',
+            name: '딥 오션 (Night)',
+            colors: {
+              bg: '#0f172a',
+              panel: '#1e293b',
+              text: '#f1f5f9',
+              subText: '#94a3b8',
+              accent: '#38bdf8',
+              border: '#334155',
+              hover: 'rgba(56, 189, 248, 0.1)',
+              activeBg: 'rgba(56, 189, 248, 0.2)',
+              statusBar: '#020617',
+              cardBg: '#1e293b'
+            }
+          }
+        ];
+
+        const formatTime = (time) => {
+          if (isNaN(time)) return "0:00";
+          const minutes = Math.floor(time / 60);
+          const seconds = Math.floor(time % 60);
+          return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
+        };
+
+        const getWeatherIcon = (code) => {
+          if (code === undefined) return <Sun size={14} />;
+          if (code <= 1) return <Sun size={14} />;
+          if (code <= 3) return <Cloud size={14} />;
+          if (code <= 67) return <CloudRain size={14} />;
+          if (code <= 77) return <CloudSnow size={14} />;
+          if (code >= 95) return <CloudLightning size={14} />;
+          return <Cloud size={14} />;
+        };
+
+        // 관리자 비밀번호 (실제 운영시 Firebase Auth 사용 권장)
+        const ADMIN_PASSWORD = "bohemian2024";
+
+        function App() {
+          const [tracks, setTracks] = useState(initialTracks);
+          const [currentTrackIndex, setCurrentTrackIndex] = useState(0);
+          const [isPlaying, setIsPlaying] = useState(false);
+          const [currentTime, setCurrentTime] = useState(0);
+          const [duration, setDuration] = useState(0);
+          const [volume, setVolume] = useState(0.7);
+          const [isMuted, setIsMuted] = useState(false);
+          const [isFullWindow, setIsFullWindow] = useState(false);
+
+          const [currentTheme, setCurrentTheme] = useState(themes[0]);
+          const [showThemeMenu, setShowThemeMenu] = useState(false);
+          const [activeTab, setActiveTab] = useState('playlist');
+
+          const [now, setNow] = useState(new Date());
+          const [weather, setWeather] = useState({ temp: null, code: null, location: '서울' });
+          const [notification, setNotification] = useState(null);
+
+          // 관리자 모드 상태
+          const [isAdminMode, setIsAdminMode] = useState(false);
+          const [showAdminLogin, setShowAdminLogin] = useState(false);
+          const [adminPassword, setAdminPassword] = useState('');
+          const [loginError, setLoginError] = useState('');
+
+          // 음악 추가/편집 모달 상태
+          const [showAddModal, setShowAddModal] = useState(false);
+          const [editingTrack, setEditingTrack] = useState(null);
+          const [newTrack, setNewTrack] = useState({
+            type: 'audio',
+            title: '',
+            artist: '',
+            album: 'Single',
+            src: '',
+            cover: '',
+            lyrics: ''
+          });
+
+          // 삭제 확인 모달
+          const [showDeleteConfirm, setShowDeleteConfirm] = useState(null);
+
+          // Firebase 로딩 상태
+          const [isLoading, setIsLoading] = useState(true);
+          const [firebaseError, setFirebaseError] = useState(null);
+
+          // 자동 썸네일 상태
+          const [autoThumbnails, setAutoThumbnails] = useState({});
+
+          const mediaRef = useRef(null);
+          const currentTrack = tracks[currentTrackIndex] || tracks[0];
+
+          // Firebase에서 트랙 불러오기
+          useEffect(() => {
+            const loadTracksFromFirebase = async () => {
+              try {
+                const snapshot = await db.collection('tracks').orderBy('order', 'asc').get();
+                if (!snapshot.empty) {
+                  const firebaseTracks = snapshot.docs.map((doc, index) => ({
+                    id: doc.id,
+                    ...doc.data(),
+                    order: doc.data().order || index
+                  }));
+                  setTracks(firebaseTracks);
+                } else {
+                  // Firebase에 데이터가 없으면 초기 데이터 저장
+                  const batch = db.batch();
+                  initialTracks.forEach((track, index) => {
+                    const docRef = db.collection('tracks').doc();
+                    batch.set(docRef, { ...track, id: docRef.id, order: index });
+                  });
+                  await batch.commit();
+                  console.log('초기 트랙 데이터가 Firebase에 저장되었습니다.');
+                }
+                setIsLoading(false);
+              } catch (error) {
+                console.error('Firebase 로딩 에러:', error);
+                setFirebaseError(error.message);
+                setIsLoading(false);
+                // Firebase 연결 실패시 기본 데이터 사용
+              }
+            };
+
+            loadTracksFromFirebase();
+          }, []);
+
+          // 스크립트 로드 (Metadata 추출용) - 안전장치 추가
+          useEffect(() => {
+            if (!window.jsmediatags) {
+                const script = document.createElement('script');
+                script.src = "https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js";
+                script.async = true;
+                script.onerror = () => console.log("jsmediatags load failed");
+                document.head.appendChild(script);
+            }
+          }, []);
+
+          // 곡이 변경될 때마다 파일 내부 썸네일 추출 시도
+          useEffect(() => {
+            const extractThumbnail = async () => {
+              const track = tracks[currentTrackIndex];
+              if (!track || autoThumbnails[track.id]) return;
+
+              if (track.type === 'audio' && window.jsmediatags) {
+                try {
+                    window.jsmediatags.read(track.src, {
+                    onSuccess: (tag) => {
+                        const { data, format } = tag.tags.picture || {};
+                        if (data) {
+                        let base64String = "";
+                        for (let i = 0; i < data.length; i++) {
+                            base64String += String.fromCharCode(data[i]);
+                        }
+                        const url = `data:${format};base64,${window.btoa(base64String)}`;
+                        setAutoThumbnails(prev => ({ ...prev, [track.id]: url }));
+                        }
+                    },
+                    onError: (error) => console.log('Metadata extraction failed:', error)
+                    });
+                } catch(e) {
+                    // CORS 문제 등으로 실패시 무시
+                }
+              }
+            };
+
+            extractThumbnail();
+          }, [currentTrackIndex, tracks]);
+
+          useEffect(() => {
+            if (notification) {
+              const timer = setTimeout(() => setNotification(null), 2500);
+              return () => clearTimeout(timer);
+            }
+          }, [notification]);
+
+          useEffect(() => {
+            const timer = setInterval(() => setNow(new Date()), 1000);
+            return () => clearInterval(timer);
+          }, []);
+
+          useEffect(() => {
+            const fetchWeather = async (lat, lon, locName) => {
+              try {
+                const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true`);
+                const data = await res.json();
+                if (data.current_weather) {
+                  setWeather({
+                    temp: data.current_weather.temperature,
+                    code: data.current_weather.weathercode,
+                    location: locName
+                  });
+                }
+              } catch (error) {
+                console.error("날씨 정보 로드 실패:", error);
+              }
+            };
+
+            if (navigator.geolocation) {
+              navigator.geolocation.getCurrentPosition(
+                (position) => {
+                  fetchWeather(position.coords.latitude, position.coords.longitude, '현재 위치');
+                },
+                () => { fetchWeather(37.5665, 126.9780, '서울'); }
+              );
+            } else {
+              fetchWeather(37.5665, 126.9780, '서울');
+            }
+          }, []);
+
+          const themeStyles = {
+            container: { backgroundColor: currentTheme.colors.bg, color: currentTheme.colors.text },
+            panel: { backgroundColor: currentTheme.colors.panel, borderColor: currentTheme.colors.border },
+            border: { borderColor: currentTheme.colors.border },
+            accentText: { color: currentTheme.colors.accent },
+            subText: { color: currentTheme.colors.subText },
+            accentBg: { backgroundColor: currentTheme.colors.accent },
+            statusBar: { backgroundColor: currentTheme.colors.statusBar, borderBottom: `1px solid ${currentTheme.colors.border}` },
+            logo: {
+              backgroundImage: `linear-gradient(to right, ${currentTheme.colors.accent}, ${currentTheme.colors.text}, ${currentTheme.colors.accent})`,
+              backgroundSize: '200% auto',
+              WebkitBackgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              animation: 'shine 3s linear infinite',
+              fontFamily: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+              letterSpacing: '0.05em',
+            }
+          };
+
+          useEffect(() => {
+            if (mediaRef.current && currentTrack) {
+              mediaRef.current.load();
+              if (isPlaying) {
+                mediaRef.current.play().catch(e => {
+                    console.log("Play error:", e);
+                    setIsPlaying(false);
+                });
+              }
+            }
+          }, [currentTrackIndex]);
+
+          const togglePlay = () => {
+            if (mediaRef.current.paused) {
+              mediaRef.current.play().catch(e => console.error(e));
+              setIsPlaying(true);
+            } else {
+              mediaRef.current.pause();
+              setIsPlaying(false);
+            }
+          };
+
+          const toggleFullscreen = () => {
+            if (isFullWindow) {
+              setIsFullWindow(false);
+              return;
+            }
+            if (mediaRef.current) {
+              if (mediaRef.current.requestFullscreen) {
+                mediaRef.current.requestFullscreen().catch(() => setIsFullWindow(true));
+              } else {
+                setIsFullWindow(true);
+              }
+            }
+          };
+
+          const handleTimeUpdate = () => {
+            if (mediaRef.current) {
+                setCurrentTime(mediaRef.current.currentTime);
+                setDuration(mediaRef.current.duration);
+            }
+          };
+
+          const handleProgressChange = (e) => {
+            const time = parseFloat(e.target.value);
+            if (mediaRef.current) {
+                mediaRef.current.currentTime = time;
+                setCurrentTime(time);
+            }
+          };
+
+          const handleNext = () => {
+            setCurrentTrackIndex((prev) => (prev + 1) % tracks.length);
+          };
+
+          const handlePrev = () => {
+            setCurrentTrackIndex((prev) => (prev - 1 + tracks.length) % tracks.length);
+          };
+
+          useEffect(() => {
+            if (mediaRef.current) {
+              mediaRef.current.volume = isMuted ? 0 : volume;
+            }
+          }, [volume, isMuted]);
+
+          // 관리자 로그인 처리
+          const handleAdminLogin = () => {
+            if (adminPassword === ADMIN_PASSWORD) {
+              setIsAdminMode(true);
+              setShowAdminLogin(false);
+              setAdminPassword('');
+              setLoginError('');
+              setNotification('관리자 모드로 전환되었습니다.');
+            } else {
+              setLoginError('비밀번호가 틀렸습니다.');
+            }
+          };
+
+          // 관리자 로그아웃
+          const handleAdminLogout = () => {
+            setIsAdminMode(false);
+            setNotification('관리자 모드에서 로그아웃되었습니다.');
+          };
+
+          // 트랙 추가
+          const handleAddTrack = async () => {
+            if (!newTrack.title || !newTrack.src) {
+              setNotification('제목과 URL은 필수입니다.');
+              return;
+            }
+
+            try {
+              const trackData = {
+                ...newTrack,
+                order: tracks.length,
+                createdAt: new Date().toISOString()
+              };
+
+              const docRef = await db.collection('tracks').add(trackData);
+              const addedTrack = { ...trackData, id: docRef.id };
+
+              setTracks(prev => [...prev, addedTrack]);
+              setShowAddModal(false);
+              setNewTrack({
+                type: 'audio',
+                title: '',
+                artist: '',
+                album: 'Single',
+                src: '',
+                cover: '',
+                lyrics: ''
+              });
+              setNotification('음악이 추가되었습니다.');
+            } catch (error) {
+              console.error('트랙 추가 에러:', error);
+              setNotification('추가 실패: ' + error.message);
+            }
+          };
+
+          // 트랙 수정
+          const handleEditTrack = async () => {
+            if (!editingTrack || !newTrack.title || !newTrack.src) {
+              setNotification('제목과 URL은 필수입니다.');
+              return;
+            }
+
+            try {
+              await db.collection('tracks').doc(editingTrack.id).update({
+                ...newTrack,
+                updatedAt: new Date().toISOString()
+              });
+
+              setTracks(prev => prev.map(t =>
+                t.id === editingTrack.id ? { ...t, ...newTrack } : t
+              ));
+              setShowAddModal(false);
+              setEditingTrack(null);
+              setNewTrack({
+                type: 'audio',
+                title: '',
+                artist: '',
+                album: 'Single',
+                src: '',
+                cover: '',
+                lyrics: ''
+              });
+              setNotification('음악이 수정되었습니다.');
+            } catch (error) {
+              console.error('트랙 수정 에러:', error);
+              setNotification('수정 실패: ' + error.message);
+            }
+          };
+
+          // 트랙 삭제
+          const handleDeleteTrack = async (trackId) => {
+            try {
+              await db.collection('tracks').doc(trackId).delete();
+
+              const deletedIndex = tracks.findIndex(t => t.id === trackId);
+              setTracks(prev => prev.filter(t => t.id !== trackId));
+
+              // 현재 재생 중인 트랙이 삭제된 경우 처리
+              if (currentTrackIndex >= deletedIndex && currentTrackIndex > 0) {
+                setCurrentTrackIndex(prev => prev - 1);
+              }
+
+              setShowDeleteConfirm(null);
+              setNotification('음악이 삭제되었습니다.');
+            } catch (error) {
+              console.error('트랙 삭제 에러:', error);
+              setNotification('삭제 실패: ' + error.message);
+            }
+          };
+
+          // 편집 모드 시작
+          const startEditTrack = (track) => {
+            setEditingTrack(track);
+            setNewTrack({
+              type: track.type || 'audio',
+              title: track.title || '',
+              artist: track.artist || '',
+              album: track.album || 'Single',
+              src: track.src || '',
+              cover: track.cover || '',
+              lyrics: track.lyrics || ''
+            });
+            setShowAddModal(true);
+          };
+
+          const dateOptions = { month: 'long', day: 'numeric', weekday: 'short' };
+          const timeOptions = { hour: '2-digit', minute: '2-digit', second: '2-digit' };
+
+          // 현재 커버 이미지 결정 로직 (자동 추출 썸네일 우선)
+          const getCurrentCover = (track) => autoThumbnails[track?.id] || track?.cover || '';
+
+          if (isLoading) {
+            return (
+              <div className="flex items-center justify-center h-screen" style={{ backgroundColor: '#121212' }}>
+                <div className="text-center text-white">
+                  <div className="w-12 h-12 border-4 border-gray-700 border-t-green-500 rounded-full animate-spin mx-auto mb-4"></div>
+                  <p>데이터 로딩 중...</p>
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="flex flex-col h-screen font-sans overflow-hidden transition-colors duration-500" style={themeStyles.container}>
+
+              {/* 0. 최상단 상태 바 */}
+              <div className="flex items-center justify-between px-4 md:px-6 py-1.5 text-xs font-medium select-none transition-colors duration-500" style={themeStyles.statusBar}>
+                <div className="flex items-center gap-2 md:gap-4">
+                  <div className="flex items-center gap-1.5" style={{ color: currentTheme.colors.subText }}>
+                    <Calendar size={12} />
+                    <span className="hidden md:inline">{now.toLocaleDateString('ko-KR', dateOptions)}</span>
+                    <span className="md:hidden">{now.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5" style={{ color: currentTheme.colors.text }}>
+                    <Clock size={12} />
+                    <span>{now.toLocaleTimeString('ko-KR', timeOptions)}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  {isAdminMode && (
+                    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs" style={{ backgroundColor: currentTheme.colors.accent, color: '#000' }}>
+                      <Shield size={10} />
+                      <span className="font-bold">관리자</span>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5" style={{ color: currentTheme.colors.accent }}>
+                    <MapPin size={12} />
+                    <span>{weather.location}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5" style={{ color: currentTheme.colors.text }}>
+                     {getWeatherIcon(weather.code)}
+                     <span>{weather.temp !== null ? `${weather.temp}°C` : '...'}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 1. 메인 헤더 */}
+              <header className="flex items-center justify-between px-4 md:px-6 py-3 md:py-4 border-b transition-colors duration-500" style={{ backgroundColor: currentTheme.colors.bg, borderColor: currentTheme.colors.border }}>
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg transition-transform hover:rotate-12 duration-300" style={{ backgroundColor: currentTheme.colors.accent }}>
+                    <Music className="w-6 h-6" color={currentTheme.id === 'bugs' || currentTheme.id === 'retro' ? '#fff' : '#000'} />
+                  </div>
+                  <div className="flex flex-col">
+                    <h1 className="text-lg md:text-2xl font-black tracking-widest logo-text uppercase" style={themeStyles.logo}>
+                      Bohemian
+                    </h1>
+                    <span className="text-[0.6rem] md:text-[0.65rem] tracking-[0.3em] uppercase font-bold opacity-70" style={{ color: currentTheme.colors.text }}>
+                      Music Station
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 md:gap-3">
+                  {/* 관리자 버튼 */}
+                  {isAdminMode ? (
+                    <button
+                      onClick={handleAdminLogout}
+                      className="p-2 rounded-full hover:bg-black/10 transition-colors flex items-center gap-2"
+                      style={{ backgroundColor: currentTheme.colors.panel, border: `1px solid ${currentTheme.colors.border}` }}
+                      title="로그아웃"
+                    >
+                      <LogOut size={18} color={currentTheme.colors.accent} />
+                      <span className="text-sm font-medium hidden md:inline" style={{ color: currentTheme.colors.accent }}>로그아웃</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setShowAdminLogin(true)}
+                      className="p-2 rounded-full hover:bg-black/10 transition-colors flex items-center gap-2"
+                      style={{ backgroundColor: currentTheme.colors.panel, border: `1px solid ${currentTheme.colors.border}` }}
+                      title="관리자 로그인"
+                    >
+                      <Settings size={18} color={currentTheme.colors.subText} />
+                    </button>
+                  )}
+
+                  {/* 테마 메뉴 */}
+                  <div className="relative">
+                    <button
+                      onClick={() => setShowThemeMenu(!showThemeMenu)}
+                      className="p-2 rounded-full hover:bg-black/10 transition-colors flex items-center gap-2"
+                      style={{ backgroundColor: currentTheme.colors.panel, border: `1px solid ${currentTheme.colors.border}` }}
+                    >
+                      <Palette size={18} color={currentTheme.colors.text} />
+                      <span className="text-sm font-medium hidden md:inline">테마</span>
+                    </button>
+
+                    {showThemeMenu && (
+                      <div className="absolute right-0 top-full mt-2 w-48 rounded-xl shadow-xl border overflow-hidden z-50 backdrop-blur-md"
+                           style={{ backgroundColor: currentTheme.colors.panel, borderColor: currentTheme.colors.border }}>
+                        {themes.map((theme) => (
+                          <button
+                            key={theme.id}
+                            onClick={() => { setCurrentTheme(theme); setShowThemeMenu(false); }}
+                            className="w-full text-left px-4 py-3 text-sm flex items-center justify-between hover:opacity-80 transition"
+                            style={{ color: currentTheme.colors.text, borderBottom: `1px solid ${currentTheme.colors.border}` }}
+                          >
+                            <div className="flex items-center gap-2">
+                              <div className="w-4 h-4 rounded-full border border-gray-500" style={{ backgroundColor: theme.colors.accent }}></div>
+                              {theme.name}
+                            </div>
+                            {currentTheme.id === theme.id && <Check size={14} color={theme.colors.accent} />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </header>
+
+              {/* 2. 메인 컨텐츠 */}
+              <main className="flex-1 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
+
+                {/* 왼쪽: 미디어 디스플레이 */}
+                <section className="shrink-0 md:w-1/2 lg:w-5/12 flex flex-col items-center justify-center p-6 gap-6 border-r transition-colors duration-500 md:overflow-y-auto" style={{ borderColor: currentTheme.colors.border, backgroundColor: currentTheme.colors.bg }}>
+
+                  {currentTrack?.type === 'video' ? (
+                    <div className={`
+                      ${isFullWindow
+                        ? 'fixed inset-0 z-[100] bg-black flex items-center justify-center'
+                        : 'w-full max-w-2xl bg-black shadow-2xl ring-1 ring-white/10 relative group'}
+                    `}>
+                      <video
+                        ref={mediaRef}
+                        src={currentTrack.src}
+                        className={isFullWindow ? 'w-full h-full object-contain' : 'w-full h-auto'}
+                        onClick={togglePlay}
+                        onTimeUpdate={handleTimeUpdate}
+                        onEnded={() => handleNext()}
+                        playsInline
+                      />
+                      <button
+                        onClick={toggleFullscreen}
+                        className={`absolute top-4 right-4 p-2 bg-black/50 text-white/80 rounded-lg hover:bg-black/70 hover:text-white transition-all
+                          ${isFullWindow ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
+                        title={isFullWindow ? "화면 축소" : "전체 화면"}
+                      >
+                        {isFullWindow ? <Minimize size={24} /> : <Maximize size={20} />}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <audio
+                        ref={mediaRef}
+                        src={currentTrack?.src}
+                        onTimeUpdate={handleTimeUpdate}
+                        onEnded={() => handleNext()}
+                      />
+
+                      <div
+                        className="w-full max-w-sm aspect-square bg-black shadow-2xl ring-1 ring-white/10 relative group overflow-hidden transition-all duration-500"
+                        style={{
+                          boxShadow: isPlaying ? `0 20px 50px -12px ${currentTheme.colors.accent}40` : '0 25px 50px -12px rgba(0, 0, 0, 0.25)'
+                        }}
+                      >
+                        <img
+                          src={getCurrentCover(currentTrack)}
+                          alt="Album Art"
+                          className={`w-full h-full object-cover transition-transform duration-700 ${isPlaying ? 'animate-breathe' : 'scale-100'}`}
+                        />
+                        {!isPlaying && (
+                          <div className="absolute inset-0 flex items-center justify-center bg-black/40 z-10">
+                            <Play size={80} className="text-white/80" />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="w-full max-w-sm flex flex-col items-center gap-4 transition-colors duration-500 mt-6">
+                        <div className="flex items-end justify-center gap-2 h-16 w-full px-4">
+                            {Array.from({ length: 24 }).map((_, i) => (
+                            <div
+                                key={i}
+                                className={`w-2 rounded-t-full transition-all duration-300 ${isPlaying ? 'bar-anim' : 'h-1'}`}
+                                style={{
+                                backgroundColor: currentTheme.colors.accent,
+                                animationDuration: isPlaying ? `${0.4 + Math.random() * 0.6}s` : '0s',
+                                animationDelay: isPlaying ? `${Math.random() * 0.5}s` : '0s',
+                                height: isPlaying ? undefined : '4px'
+                                }}
+                            ></div>
+                            ))}
+                        </div>
+                        <div className="text-center w-full">
+                            <h2 className="text-xl md:text-2xl font-bold mb-2 truncate" style={{ color: currentTheme.colors.text }}>{currentTrack?.title}</h2>
+                            <p className="text-lg md:text-xl truncate" style={{ color: currentTheme.colors.subText }}>{currentTrack?.artist}</p>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                {/* 오른쪽: 플레이리스트 & 가사 */}
+                <section className="flex-1 flex flex-col md:overflow-hidden transition-colors duration-500 min-h-0" style={{ backgroundColor: currentTheme.colors.bg }}>
+
+                  <div className="flex items-center justify-between px-4 md:px-6 pt-6 gap-6 border-b shrink-0" style={{ borderColor: currentTheme.colors.border }}>
+                    <div className="flex items-center gap-6">
+                      <button
+                        onClick={() => setActiveTab('playlist')}
+                        className={`pb-3 text-sm font-bold transition-all relative ${activeTab === 'playlist' ? 'text-opacity-100' : 'text-opacity-50'}`}
+                        style={{ color: activeTab === 'playlist' ? currentTheme.colors.accent : currentTheme.colors.subText }}
+                      >
+                        <div className="flex items-center gap-2">
+                          <List size={18} /> <span className="hidden md:inline">재생 목록</span><span className="md:hidden">목록</span>
+                        </div>
+                        {activeTab === 'playlist' && <div className="absolute bottom-[-1px] left-0 w-full h-0.5" style={{ backgroundColor: currentTheme.colors.accent }}></div>}
+                      </button>
+                      <button
+                        onClick={() => setActiveTab('lyrics')}
+                        className={`pb-3 text-sm font-bold transition-all relative ${activeTab === 'lyrics' ? 'text-opacity-100' : 'text-opacity-50'}`}
+                        style={{ color: activeTab === 'lyrics' ? currentTheme.colors.accent : currentTheme.colors.subText }}
+                      >
+                        <div className="flex items-center gap-2">
+                          <Mic2 size={18} /> 가사
+                        </div>
+                        {activeTab === 'lyrics' && <div className="absolute bottom-[-1px] left-0 w-full h-0.5" style={{ backgroundColor: currentTheme.colors.accent }}></div>}
+                      </button>
+                    </div>
+
+                    {/* 관리자 모드일 때 음악 추가 버튼 */}
+                    {isAdminMode && activeTab === 'playlist' && (
+                      <button
+                        onClick={() => {
+                          setEditingTrack(null);
+                          setNewTrack({
+                            type: 'audio',
+                            title: '',
+                            artist: '',
+                            album: 'Single',
+                            src: '',
+                            cover: '',
+                            lyrics: ''
+                          });
+                          setShowAddModal(true);
+                        }}
+                        className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors"
+                        style={{ backgroundColor: currentTheme.colors.accent, color: '#000' }}
+                      >
+                        <Plus size={16} />
+                        <span className="hidden md:inline">음악 추가</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex-1 md:overflow-y-auto lyrics-scroll p-4 md:p-6">
+
+                    {activeTab === 'playlist' && (
+                      <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
+                        <div className="flex items-center justify-between mb-4">
+                          <span className="text-sm" style={{ color: currentTheme.colors.subText }}>총 {tracks.length}곡</span>
+                          {firebaseError && (
+                            <span className="text-xs text-red-500">Firebase 연결 실패 (로컬 모드)</span>
+                          )}
+                        </div>
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="text-xs border-b" style={{ color: currentTheme.colors.subText, borderColor: currentTheme.colors.border }}>
+                              <th className="py-2 w-8 md:w-12 text-center">#</th>
+                              <th className="py-2">곡 정보</th>
+                              <th className="py-2 hidden md:table-cell">아티스트</th>
+                              <th className="py-2 w-8 md:w-12 text-center">타입</th>
+                              {isAdminMode && <th className="py-2 w-20 text-center">관리</th>}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {tracks.map((track, index) => {
+                              const isActive = currentTrackIndex === index;
+                              return (
+                                <tr
+                                  key={track.id}
+                                  onClick={() => { if (!isAdminMode) { setCurrentTrackIndex(index); setIsPlaying(true); } }}
+                                  className={`transition border-b ${!isAdminMode ? 'cursor-pointer' : ''}`}
+                                  style={{
+                                    backgroundColor: isActive ? currentTheme.colors.activeBg : 'transparent',
+                                    borderColor: currentTheme.colors.border,
+                                    color: isActive ? currentTheme.colors.accent : currentTheme.colors.text
+                                  }}
+                                  onMouseEnter={(e) => { if(!isActive) e.currentTarget.style.backgroundColor = currentTheme.colors.hover; }}
+                                  onMouseLeave={(e) => { if(!isActive) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                                >
+                                  <td className="py-3 text-center text-sm" onClick={() => { setCurrentTrackIndex(index); setIsPlaying(true); }}>
+                                    {isActive && isPlaying ? (
+                                      <div className="w-3 h-3 rounded-full mx-auto animate-pulse" style={{ backgroundColor: currentTheme.colors.accent }}></div>
+                                    ) : (
+                                      <span style={{ color: currentTheme.colors.subText }}>{index + 1}</span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 cursor-pointer" onClick={() => { setCurrentTrackIndex(index); setIsPlaying(true); }}>
+                                    <div className="flex items-center gap-3">
+                                      <img src={getCurrentCover(track)} className="w-10 h-10 rounded-none object-cover shadow-sm" alt="" />
+                                      <div>
+                                        <p className="font-medium text-sm line-clamp-1" style={{ color: isActive ? currentTheme.colors.accent : currentTheme.colors.text }}>
+                                          {track.title}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="py-3 text-sm hidden md:table-cell line-clamp-1 cursor-pointer" style={{ color: currentTheme.colors.subText }} onClick={() => { setCurrentTrackIndex(index); setIsPlaying(true); }}>{track.artist}</td>
+                                  <td className="py-3 text-center cursor-pointer" onClick={() => { setCurrentTrackIndex(index); setIsPlaying(true); }}>
+                                    {track.type === 'video' ?
+                                      <Video size={16} className="mx-auto" color={currentTheme.colors.accent} /> :
+                                      <Music size={16} className="mx-auto" color={currentTheme.colors.subText} />
+                                    }
+                                  </td>
+                                  {isAdminMode && (
+                                    <td className="py-3 text-center">
+                                      <div className="flex items-center justify-center gap-1">
+                                        <button
+                                          onClick={(e) => { e.stopPropagation(); startEditTrack(track); }}
+                                          className="p-1.5 rounded hover:bg-black/10 transition-colors"
+                                          title="수정"
+                                        >
+                                          <Edit size={14} color={currentTheme.colors.accent} />
+                                        </button>
+                                        <button
+                                          onClick={(e) => { e.stopPropagation(); setShowDeleteConfirm(track); }}
+                                          className="p-1.5 rounded hover:bg-red-500/20 transition-colors"
+                                          title="삭제"
+                                        >
+                                          <Trash2 size={14} color="#ef4444" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {activeTab === 'lyrics' && (
+                      <div className="text-center py-8 animate-in fade-in zoom-in-95 duration-300">
+                        <div className="mb-6">
+                          <h3 className="text-xl font-bold mb-1" style={{ color: currentTheme.colors.text }}>{currentTrack?.title}</h3>
+                          <p className="text-sm" style={{ color: currentTheme.colors.subText }}>{currentTrack?.artist}</p>
+                        </div>
+
+                        {currentTrack?.lyrics ? (
+                          <p className="whitespace-pre-line leading-loose text-lg font-medium" style={{ color: currentTheme.colors.text, opacity: 0.9 }}>
+                            {currentTrack.lyrics}
+                          </p>
+                        ) : (
+                          <div className="py-12 flex flex-col items-center gap-4" style={{ color: currentTheme.colors.subText }}>
+                            <Mic2 size={48} className="opacity-20" />
+                            <p>등록된 가사가 없습니다.</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </main>
+
+              {/* 3. 하단 플레이어 컨트롤 바 */}
+              <footer className="border-t px-4 md:px-6 py-3 select-none transition-colors duration-500" style={{ backgroundColor: currentTheme.colors.panel, borderColor: currentTheme.colors.border }}>
+                <div className="group relative w-full h-1 bg-gray-500/20 rounded-full mb-3 cursor-pointer">
+                   <div
+                     className="absolute h-full rounded-full"
+                     style={{ width: `${(currentTime / (duration || 1)) * 100}%`, backgroundColor: currentTheme.colors.accent }}
+                   ></div>
+                   <input
+                     type="range"
+                     min={0}
+                     max={duration || 0}
+                     value={currentTime}
+                     onChange={handleProgressChange}
+                     className="absolute w-full h-full opacity-0 cursor-pointer"
+                   />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-4 w-1/4 min-w-[100px] md:min-w-[150px]">
+                    <img src={getCurrentCover(currentTrack)} className="w-10 h-10 md:w-12 md:h-12 rounded-none object-cover shadow-md" alt="" />
+                    <div className="overflow-hidden">
+                      <p className="text-sm font-bold truncate" style={{ color: currentTheme.colors.text }}>{currentTrack?.title}</p>
+                      <p className="text-xs truncate" style={{ color: currentTheme.colors.subText }}>{currentTrack?.artist}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col items-center flex-1">
+                    <div className="flex items-center gap-4 md:gap-6">
+                      <button onClick={handlePrev} className="hover:scale-110 transition" style={{ color: currentTheme.colors.subText }}><SkipBack size={20} className="md:w-6 md:h-6" /></button>
+                      <button
+                        onClick={togglePlay}
+                        className="w-8 h-8 md:w-10 md:h-10 rounded-full flex items-center justify-center hover:scale-105 transition shadow-lg"
+                        style={{ backgroundColor: currentTheme.colors.accent, color: currentTheme.id === 'bugs' || currentTheme.id === 'retro' ? '#fff' : '#000' }}
+                      >
+                        {isPlaying ? <Pause size={16} className="md:w-5 md:h-5" fill="currentColor" /> : <Play size={16} className="md:w-5 md:h-5 ml-0.5" fill="currentColor" />}
+                      </button>
+                      <button onClick={handleNext} className="hover:scale-110 transition" style={{ color: currentTheme.colors.subText }}><SkipForward size={20} className="md:w-6 md:h-6" /></button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 md:gap-4 w-1/4 min-w-[100px] md:min-w-[150px]">
+                    <button onClick={() => setIsMuted(!isMuted)} style={{ color: currentTheme.colors.subText }}>
+                      {isMuted ? <VolumeX size={18} className="md:w-5 md:h-5" /> : <Volume2 size={18} className="md:w-5 md:h-5" />}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.1}
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => setVolume(parseFloat(e.target.value))}
+                      className="w-16 md:w-20 h-1 rounded-lg appearance-none cursor-pointer bg-gray-500/30"
+                      style={{ accentColor: currentTheme.colors.accent }}
+                    />
+                  </div>
+                </div>
+              </footer>
+
+              {/* 관리자 로그인 모달 */}
+              {showAdminLogin && (
+                <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+                  <div className="modal-anim w-full max-w-sm rounded-2xl shadow-2xl p-6" style={{ backgroundColor: currentTheme.colors.panel, border: `1px solid ${currentTheme.colors.border}` }}>
+                    <div className="flex items-center justify-between mb-6">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ backgroundColor: currentTheme.colors.accent }}>
+                          <Shield size={20} color="#000" />
+                        </div>
+                        <h3 className="text-lg font-bold" style={{ color: currentTheme.colors.text }}>관리자 로그인</h3>
+                      </div>
+                      <button onClick={() => { setShowAdminLogin(false); setAdminPassword(''); setLoginError(''); }}>
+                        <X size={20} color={currentTheme.colors.subText} />
+                      </button>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>비밀번호</label>
+                        <input
+                          type="password"
+                          value={adminPassword}
+                          onChange={(e) => setAdminPassword(e.target.value)}
+                          onKeyDown={(e) => e.key === 'Enter' && handleAdminLogin()}
+                          className="w-full px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2"
+                          style={{
+                            backgroundColor: currentTheme.colors.bg,
+                            border: `1px solid ${currentTheme.colors.border}`,
+                            color: currentTheme.colors.text,
+                            '--tw-ring-color': currentTheme.colors.accent
+                          }}
+                          placeholder="비밀번호를 입력하세요"
+                          autoFocus
+                        />
+                        {loginError && <p className="mt-2 text-sm text-red-500">{loginError}</p>}
+                      </div>
+
+                      <button
+                        onClick={handleAdminLogin}
+                        className="w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-colors"
+                        style={{ backgroundColor: currentTheme.colors.accent, color: '#000' }}
+                      >
+                        <LogIn size={18} />
+                        로그인
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 음악 추가/수정 모달 */}
+              {showAddModal && (
+                <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto">
+                  <div className="modal-anim w-full max-w-lg rounded-2xl shadow-2xl p-6 my-4" style={{ backgroundColor: currentTheme.colors.panel, border: `1px solid ${currentTheme.colors.border}` }}>
+                    <div className="flex items-center justify-between mb-6">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ backgroundColor: currentTheme.colors.accent }}>
+                          {editingTrack ? <Edit size={20} color="#000" /> : <Plus size={20} color="#000" />}
+                        </div>
+                        <h3 className="text-lg font-bold" style={{ color: currentTheme.colors.text }}>
+                          {editingTrack ? '음악 수정' : '음악 추가'}
+                        </h3>
+                      </div>
+                      <button onClick={() => { setShowAddModal(false); setEditingTrack(null); }}>
+                        <X size={20} color={currentTheme.colors.subText} />
+                      </button>
+                    </div>
+
+                    <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2">
+                      {/* 타입 선택 */}
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>타입</label>
+                        <div className="flex gap-3">
+                          <button
+                            onClick={() => setNewTrack(prev => ({ ...prev, type: 'audio' }))}
+                            className={`flex-1 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors border`}
+                            style={{
+                              backgroundColor: newTrack.type === 'audio' ? currentTheme.colors.accent : 'transparent',
+                              color: newTrack.type === 'audio' ? '#000' : currentTheme.colors.text,
+                              borderColor: currentTheme.colors.border
+                            }}
+                          >
+                            <Music size={16} /> 오디오
+                          </button>
+                          <button
+                            onClick={() => setNewTrack(prev => ({ ...prev, type: 'video' }))}
+                            className={`flex-1 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors border`}
+                            style={{
+                              backgroundColor: newTrack.type === 'video' ? currentTheme.colors.accent : 'transparent',
+                              color: newTrack.type === 'video' ? '#000' : currentTheme.colors.text,
+                              borderColor: currentTheme.colors.border
+                            }}
+                          >
+                            <Video size={16} /> 비디오
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 제목 */}
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>제목 *</label>
+                        <input
+                          type="text"
+                          value={newTrack.title}
+                          onChange={(e) => setNewTrack(prev => ({ ...prev, title: e.target.value }))}
+                          className="w-full px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2"
+                          style={{
+                            backgroundColor: currentTheme.colors.bg,
+                            border: `1px solid ${currentTheme.colors.border}`,
+                            color: currentTheme.colors.text
+                          }}
+                          placeholder="곡 제목"
+                        />
+                      </div>
+
+                      {/* 아티스트 */}
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>아티스트</label>
+                        <input
+                          type="text"
+                          value={newTrack.artist}
+                          onChange={(e) => setNewTrack(prev => ({ ...prev, artist: e.target.value }))}
+                          className="w-full px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2"
+                          style={{
+                            backgroundColor: currentTheme.colors.bg,
+                            border: `1px solid ${currentTheme.colors.border}`,
+                            color: currentTheme.colors.text
+                          }}
+                          placeholder="아티스트 이름"
+                        />
+                      </div>
+
+                      {/* 앨범 */}
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>앨범</label>
+                        <input
+                          type="text"
+                          value={newTrack.album}
+                          onChange={(e) => setNewTrack(prev => ({ ...prev, album: e.target.value }))}
+                          className="w-full px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2"
+                          style={{
+                            backgroundColor: currentTheme.colors.bg,
+                            border: `1px solid ${currentTheme.colors.border}`,
+                            color: currentTheme.colors.text
+                          }}
+                          placeholder="앨범 이름"
+                        />
+                      </div>
+
+                      {/* 미디어 URL */}
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>미디어 URL *</label>
+                        <input
+                          type="url"
+                          value={newTrack.src}
+                          onChange={(e) => setNewTrack(prev => ({ ...prev, src: e.target.value }))}
+                          className="w-full px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2"
+                          style={{
+                            backgroundColor: currentTheme.colors.bg,
+                            border: `1px solid ${currentTheme.colors.border}`,
+                            color: currentTheme.colors.text
+                          }}
+                          placeholder="https://example.com/song.mp3"
+                        />
+                      </div>
+
+                      {/* 커버 이미지 URL */}
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>커버 이미지 URL</label>
+                        <input
+                          type="url"
+                          value={newTrack.cover}
+                          onChange={(e) => setNewTrack(prev => ({ ...prev, cover: e.target.value }))}
+                          className="w-full px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2"
+                          style={{
+                            backgroundColor: currentTheme.colors.bg,
+                            border: `1px solid ${currentTheme.colors.border}`,
+                            color: currentTheme.colors.text
+                          }}
+                          placeholder="https://example.com/cover.jpg"
+                        />
+                        {newTrack.cover && (
+                          <div className="mt-2 flex justify-center">
+                            <img src={newTrack.cover} alt="Preview" className="w-20 h-20 object-cover rounded-lg" onError={(e) => e.target.style.display = 'none'} />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 가사 */}
+                      <div>
+                        <label className="block text-sm font-medium mb-2" style={{ color: currentTheme.colors.subText }}>가사</label>
+                        <textarea
+                          value={newTrack.lyrics}
+                          onChange={(e) => setNewTrack(prev => ({ ...prev, lyrics: e.target.value }))}
+                          rows={4}
+                          className="w-full px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2 resize-none"
+                          style={{
+                            backgroundColor: currentTheme.colors.bg,
+                            border: `1px solid ${currentTheme.colors.border}`,
+                            color: currentTheme.colors.text
+                          }}
+                          placeholder="가사를 입력하세요..."
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex gap-3 mt-6">
+                      <button
+                        onClick={() => { setShowAddModal(false); setEditingTrack(null); }}
+                        className="flex-1 py-3 rounded-lg font-medium transition-colors border"
+                        style={{ borderColor: currentTheme.colors.border, color: currentTheme.colors.text }}
+                      >
+                        취소
+                      </button>
+                      <button
+                        onClick={editingTrack ? handleEditTrack : handleAddTrack}
+                        className="flex-1 py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-colors"
+                        style={{ backgroundColor: currentTheme.colors.accent, color: '#000' }}
+                      >
+                        <Save size={18} />
+                        {editingTrack ? '수정' : '추가'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 삭제 확인 모달 */}
+              {showDeleteConfirm && (
+                <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+                  <div className="modal-anim w-full max-w-sm rounded-2xl shadow-2xl p-6" style={{ backgroundColor: currentTheme.colors.panel, border: `1px solid ${currentTheme.colors.border}` }}>
+                    <div className="flex items-center gap-3 mb-4">
+                      <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-red-500/20">
+                        <Trash2 size={20} color="#ef4444" />
+                      </div>
+                      <h3 className="text-lg font-bold" style={{ color: currentTheme.colors.text }}>삭제 확인</h3>
+                    </div>
+
+                    <p className="mb-6" style={{ color: currentTheme.colors.subText }}>
+                      "<span style={{ color: currentTheme.colors.text, fontWeight: 600 }}>{showDeleteConfirm.title}</span>" 을(를) 삭제하시겠습니까?
+                    </p>
+
+                    <div className="flex gap-3">
+                      <button
+                        onClick={() => setShowDeleteConfirm(null)}
+                        className="flex-1 py-3 rounded-lg font-medium transition-colors border"
+                        style={{ borderColor: currentTheme.colors.border, color: currentTheme.colors.text }}
+                      >
+                        취소
+                      </button>
+                      <button
+                        onClick={() => handleDeleteTrack(showDeleteConfirm.id)}
+                        className="flex-1 py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-colors bg-red-500 text-white"
+                      >
+                        <Trash2 size={18} />
+                        삭제
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 알림 메시지 (Toast) */}
+              {notification && (
+                <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] modal-anim">
+                  <div className="px-6 py-3 rounded-full shadow-lg bg-gray-900/90 text-white backdrop-blur-md border border-white/10 flex items-center gap-2">
+                    <Check size={16} className="text-green-400" />
+                    <span className="text-sm font-medium">{notification}</span>
+                  </div>
+                </div>
+              )}
+
+            </div>
+          );
+        }
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
